@@ -357,7 +357,10 @@ describe("same time, same data", () => {
     expect(watch.items.some((i: any) => i.kind === "implementer-context")).toBe(true);
     const rss = await (await env.req("GET", "/api/v1/implementer/watch?scope=bip-impl&format=rss")).text();
     expect(rss).toContain("<rss");
-    expect(rss).toContain("FND-000004");
+    const rssIds = [...rss.matchAll(/<guid isPermaLink="false">([^<]*)<\/guid>/g)].map((m) => m[1]);
+    expect(rssIds).toEqual(watch.items.slice(0, 200).map((i: any) =>
+      String(i.id).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    ));
     expect((await env.req("GET", "/api/v1/implementer/watch?scope=Bad Scope")).status).toBe(400);
     // No private fields anywhere in these responses.
     for (const r of routes) expect(await (await env.req("GET", r)).text()).not.toMatch(/"(email|addr_hash|address|capability|reservation)"/);
