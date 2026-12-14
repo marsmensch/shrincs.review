@@ -1348,10 +1348,19 @@ interface Occupancy {
   holders: readonly { holder: number; id: string; login: string | null }[];
 }
 
+function readPublicOccupancySync(ctx: Ctx, taskId: string): Occupancy {
+  const now = iso(ctx.now());
+  const r = get<{ a: number | null; f: number | null }>(ctx.db,
+    "SELECT SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END) AS a, SUM(CASE WHEN state = 'fulfilled' THEN 1 ELSE 0 END) AS f FROM leases WHERE task = ? AND (state = 'fulfilled' OR (state = 'active' AND expires_at > ? AND hard_deadline > ?))",
+    taskId, now, now);
+  const holders = all<{ holder: number; id: string; login: string | null }>(ctx.db,
+    "SELECT l.holder, l.id, p.login FROM leases l LEFT JOIN people p ON p.id = l.holder WHERE l.task = ? AND l.state = 'active' AND l.expires_at > ? AND l.hard_deadline > ? ORDER BY l.slot",
+    taskId, now, now);
+  return { counts: { active: r?.a ?? 0, fulfilled: r?.f ?? 0 }, holders };
+}
+
 function taskOccupancy(ctx: Ctx, t: Pick<typeof PublicCatalogRow.Type, keyof typeof TaskSummary.fields>, pre?: Occupancy) {
-  const counts = pre?.counts ?? slotCounts(ctx, t.id);
-  const holders = pre?.holders ?? all<{ holder: number; id: string; login: string | null }>(ctx.db,
-    "SELECT l.holder, l.id, p.login FROM leases l LEFT JOIN people p ON p.id = l.holder WHERE l.task = ? AND l.state = 'active' ORDER BY l.slot", t.id);
+  const { counts, holders } = pre ?? readPublicOccupancySync(ctx, t.id);
   // Active task window (ADR 0041): an open task waiting in the backlog is shown as `backlog`, not `open`: it cannot be
   // claimed yet. Never while the window is off.
   const waiting = isBacklogged(ctx, t);
@@ -1410,13 +1419,19 @@ export function allMergedSlots(ctx: Ctx): Map<string, number> {
   return runSqlRead(ctx.db, readMergedSlots());
 }
 
-const readOccupancy = Effect.fn("Tasks.occupancy")(function* (id?: string) {
+const readOccupancy = Effect.fn("Tasks.occupancy")(function* (ctx: Ctx, id?: string) {
+  const now = iso(ctx.now());
   const sql = yield* SqlClient.SqlClient;
-  const countsMap = yield* readSlotCounts(id);
-  const mergedMap = yield* readMergedSlots(id);
   const taskFilter = id === undefined ? sql.literal("") : sql`AND l.task = ${id}`;
+  const countsMap = slotCountMap(yield* decodeCounts(yield* sql`SELECT l.task,
+    SUM(CASE WHEN l.state = 'active' THEN 1 ELSE 0 END) AS a,
+    SUM(CASE WHEN l.state = 'fulfilled' THEN 1 ELSE 0 END) AS f
+    FROM leases l
+    WHERE (l.state = 'fulfilled' OR (l.state = 'active' AND l.expires_at > ${now} AND l.hard_deadline > ${now}))
+    ${taskFilter} GROUP BY l.task`));
+  const mergedMap = yield* readMergedSlots(id);
   const holders = yield* decodeHolders(yield* sql`SELECT l.task, l.holder, l.id, p.login FROM leases l
-    LEFT JOIN people p ON p.id = l.holder WHERE l.state = 'active' ${taskFilter} ORDER BY l.task, l.slot`);
+    LEFT JOIN people p ON p.id = l.holder WHERE l.state = 'active' AND l.expires_at > ${now} AND l.hard_deadline > ${now} ${taskFilter} ORDER BY l.task, l.slot`);
   const holdersMap = new Map<string, (typeof Holder.Type)[]>();
   for (const h of holders) {
     let arr = holdersMap.get(h.task);
@@ -1443,7 +1458,7 @@ export const readTaskCatalog = Effect.fn("Tasks.catalog")(function* (ctx: Ctx, i
     ${id === undefined ? sql.literal(backlogFilter(ctx, includeBacklog)) : sql`WHERE id = ${id}`} ORDER BY id`;
   const tasks = yield* (mode === "public" ? decodePublicCatalog : decodeCatalog)(rows);
   if (!tasks.length) return [];
-  const occupancy = yield* readOccupancy(id);
+  const occupancy = yield* readOccupancy(ctx, id);
   return tasks.map((t) => taskPublic(ctx, t, occupancy(t.id)));
 });
 
@@ -1452,7 +1467,7 @@ export const readTaskSummaries = Effect.fn("Tasks.summaries")(function* (ctx: Ct
   const sql = yield* SqlClient.SqlClient;
   const tasks = yield* decodeSummaries(yield* sql`SELECT ${sql.literal(summaryColumns)} FROM tasks
     ${sql.literal(backlogFilter(ctx, includeBacklog))} ORDER BY id`);
-  const occupancy = yield* readOccupancy();
+  const occupancy = yield* readOccupancy(ctx);
   return tasks.map((t) => {
     const summary = { id: t.id, ...taskOccupancy(ctx, t, occupancy(t.id)) };
     if (t.synthetic !== 1) return summary;

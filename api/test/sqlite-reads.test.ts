@@ -22,10 +22,14 @@ it("keeps catalog, queue, snapshot and ledger reads inside the caller's rollback
   const active = queueSnapshot(ctx).active_leases;
   expect(() => tx(ctx.db, () => {
     run(ctx.db, "UPDATE tasks SET slots = 2 WHERE id = 'TASK-000001'");
+    const nowMs = new Date(ctx.now()).getTime();
+    const issuedAt = new Date(nowMs).toISOString();
+    const expiresAt = new Date(nowMs + 60_000).toISOString();
+    const hardDeadline = new Date(nowMs + 3_600_000).toISOString();
     for (const slot of [2, 1]) {
       run(ctx.db, `INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at,
         expires_at, hard_deadline, state, last_checkpoint_at)
-        VALUES (?, 'TASK-000001', ?, ?, 'review', '{}', '', '', '', '', 'active', '')`, `L-${3 - slot}`, slot, slot);
+        VALUES (?, 'TASK-000001', ?, ?, 'review', '{}', ?, ?, ?, ?, 'active', '')`, `L-${3 - slot}`, slot, slot, issuedAt, issuedAt, expiresAt, hardDeadline);
     }
     run(ctx.db, `INSERT INTO ledger VALUES (1, 1, 25, 'credit', 'task', 'pv', '', null, null)`);
     const expected = taskPublic(ctx, taskRow(ctx, "TASK-000001")!);
