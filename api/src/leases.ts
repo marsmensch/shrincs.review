@@ -1838,6 +1838,40 @@ export function notesFor(ctx: Ctx, taskId: string, after: number, boundary: stri
   ).map((n) => ({ seq: n.seq, lease: n.lease, type: n.type, at: n.at, flags: parseJson<string[]>(n.flags, []), content: envelope(n.content, `${n.lease}#note-${n.seq}`, n.author, boundary) }));
 }
 
+function reportedHoldId(raw: string, siteOrigin: string): string | undefined {
+  // Reject credentials and traversal before URL normalization. Never fetch the report URL.
+  const link = raw.trim().split(/[?#]/, 1)[0]!;
+  if (!/^https?:\/\/[^/@\\%\s]+\//i.test(link) || /[\\%\s]|\/\.{1,2}\//.test(link)) return undefined;
+  try {
+    const url = new URL(link);
+    if (url.origin === "https://github.com") {
+      return /^\/shrincsnet\/shrincs\.review\/blob\/(?:main|[a-fA-F0-9]{40})\/graveyard\/(GRV-\d{6,12})\.md$/.exec(url.pathname)?.[1];
+    }
+    if (url.origin === new URL(siteOrigin).origin) return /^\/node\/(GRV-\d{6,12})\/?$/.exec(url.pathname)?.[1];
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function reportedHold(ctx: Ctx, task: string, eligible: ReadonlySet<string>): string | undefined {
+  // Bound the URLs inspected in one packet. Older reports outside this window are not considered.
+  const rows = runSqlRead(ctx.db, Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{ url: string }>`
+      SELECT r.url FROM leases AS l CROSS JOIN reports AS r
+      WHERE l.task = ${task} AND l.state = 'released' AND l.release_reason = 'already-reported'
+        AND r.object = l.id AND r.reporter = l.holder AND r.kind = 'prior-work'
+        AND r.state = 'open' AND r.url IS NOT NULL AND r.at >= l.issued_at
+      ORDER BY r.at DESC, r.id DESC LIMIT 512`;
+  }));
+  for (const { url } of rows) {
+    const id = reportedHoldId(url, ctx.config.siteOrigin);
+    if (id && eligible.has(id)) return id;
+  }
+  return undefined;
+}
+
 export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
   const t = taskRow(ctx, l.task) as TaskRow;
   const boundary = newBoundary();
@@ -1932,7 +1966,7 @@ export function workPacket(ctx: Ctx, l: LeaseRow): Record<string, unknown> {
   const pins = parseJson<string[]>(t.pins, []);
   const atlas = leaseAtlas(ctx);
   const knowledge_context = atlas
-    ? buildLeaseKnowledgeContext(atlas, { taskId: t.id, targets, pins, subject: t.subject, siteOrigin: ctx.config.siteOrigin }, boundary)
+    ? buildLeaseKnowledgeContext(atlas, { taskId: t.id, targets, pins, subject: t.subject, siteOrigin: ctx.config.siteOrigin, reportedHold: (ids) => reportedHold(ctx, t.id, ids) }, boundary)
     : {
         atlas_url: `${ctx.config.siteOrigin}/atlas/`,
         mcp_endpoint: `${ctx.config.siteOrigin}/api/v1/mcp`,

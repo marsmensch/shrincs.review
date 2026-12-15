@@ -37,6 +37,69 @@ function rawUserStrings(v: unknown, path = ""): string[] {
 }
 
 describe("leasing", () => {
+  it.each([
+    ["node", true], ["source", true], ["commit", true], ["older", true],
+    ["non-holder", false], ["foreign-origin", false], ["other-release", false], ["wrong-path", false],
+    ["other-repo", false], ["closed", false], ["traversal", false], ["credentials", false],
+  ] as const)("limits prior-work hints on reissue (#37490, %s)", async (scenario, expected) => {
+    const env = makeEnv();
+    const repo = structuredClone(env.ctx.repo!);
+    env.ctx.repo = repo;
+    for (let i = 1; i <= 6; i++) {
+      const id = `GRV-00090${i}`;
+      const date = `2026-01-0${i}`;
+      repo.graveyard.push({
+        path: `graveyard/${id}.md`,
+        data: {
+          id, type: "graveyard", title: "Signing check", summary: "Held.", authors: [8801],
+          agent: AGENT as never, created: date, updated: date, license: "MIT", kind: "null-result",
+          subject: "SPC-signing", reason_code: "claim-survived", what_was_tried: "Checked signing.", where_it_broke: "Held.",
+        },
+        body: "Null result.",
+      });
+    }
+    const a = await contributor(env, 7001, "alice");
+    const b = await contributor(env, 7002, "bob");
+    const claim = async (token: string) => {
+      const res = await env.req("POST", "/api/v1/leases/claim", { token, body: { agent: AGENT, task: "TASK-000001" } });
+      expect(res.status).toBe(200);
+      return (await res.json()) as { lease: { id: string }; knowledge_context: { prior_holds: { id: string }[]; total_holds: number } };
+    };
+    const first = await claim(a);
+    const ids = (p: typeof first) => p.knowledge_context.prior_holds.map((h) => h.id);
+    expect(ids(first)).toEqual(["GRV-000906", "GRV-000905", "GRV-000904", "GRV-000903", "GRV-000902"]);
+    const origin = env.ctx.config.siteOrigin;
+    const source = "https://github.com/shrincsnet/shrincs.review/blob/main/graveyard/GRV-000901.md";
+    const links: Record<string, string> = {
+      source,
+      commit: source.replace("github.com", "GITHUB.COM").replace("/main/", "/" + "A".repeat(40) + "/") + "#L1",
+      "other-repo": source.replace("shrincsnet", "other"),
+      "foreign-origin": "https://example.invalid/node/GRV-000901/",
+      "wrong-path": origin + "/graveyard/GRV-000901",
+      traversal: origin + "/other/%2e%2e/node/GRV-000901/",
+      credentials: source.replace("https://", "https://invalid@"),
+    };
+    const url = links[scenario] ?? origin + "/node/GRV-000901/?view=full#details";
+    const report = await env.req("POST", "/api/v1/reports/prior-work", {
+      token: scenario === "non-holder" ? b : a, body: { lease_id: first.lease.id, url, note: "private-report-marker" },
+    });
+    expect(report.ok).toBe(true);
+    if (scenario === "closed") env.ctx.db.prepare("UPDATE reports SET state = 'closed' WHERE object = ?").run(first.lease.id);
+    if (scenario === "older") {
+      const insert = env.ctx.db.prepare(`INSERT INTO reports (id, kind, reporter, object, url, at, state)
+        SELECT ?, kind, reporter, object, ?, '2099-01-01', state FROM reports WHERE object = ? LIMIT 1`);
+      for (let i = 0; i < 40; i++) insert.run("RPT-noise-" + i, origin + "/node/GRV-999999/", first.lease.id);
+    }
+    const released = await env.req("POST", `/api/v1/leases/${first.lease.id}/release`, {
+      token: a, body: { reason: scenario === "other-release" ? "out-of-scope" : "already-reported" },
+    });
+    expect(released.ok).toBe(true);
+    const next = await claim(b);
+    expect(JSON.stringify(next)).not.toContain("private-report-marker");
+    expect(next.knowledge_context.total_holds).toBe(6);
+    expect(ids(next)).toEqual(expected ? [...ids(first).slice(0, 4), "GRV-000901"] : ids(first));
+  });
+
   it("imports tasks and synthesizes review slots after jitter (REQ-301, REQ-591)", async () => {
     const env = makeEnv({ policy: LEGACY_POLICY });
     const tasks = (await (await env.req("GET", "/api/v1/tasks")).json()) as { tasks: { id: string; kind: string; slots: number; priority: number; subject: string | null; available_at: string }[] };

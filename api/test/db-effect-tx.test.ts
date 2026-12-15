@@ -437,6 +437,22 @@ describe("getMeta, setMeta, and migrate on Effect SQL", () => {
     expect(getMeta(db, "k")).toBe("v2");
   });
 
+  it("upgrades existing v22 prior-work rows once and creates the report index", () => {
+    const db = trackDb(new DatabaseSync(":memory:"));
+    migrate(db);
+    db.exec(`
+      DROP INDEX IF EXISTS reports_prior_work;
+      UPDATE schema_version SET version = 22;
+      INSERT INTO reports (id, kind, reporter, object, url, at, state)
+        VALUES ('RPT-1', 'prior-work', 1, 'LSE-1', 'test', '2026-01-01', 'open');
+    `);
+    migrate(db);
+    migrate(db);
+    expect(db.prepare("SELECT version FROM schema_version").get()).toMatchObject({ version: 23 });
+    expect(db.prepare("SELECT url FROM reports WHERE id = 'RPT-1'").get()).toMatchObject({ url: "test" });
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'reports_prior_work'").get()).toBeDefined();
+  });
+
   it("applies all migrations atomically via migrate(db) and is idempotent on repeated calls", () => {
     const db = trackDb(new DatabaseSync(":memory:"));
     migrate(db);

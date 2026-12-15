@@ -2123,7 +2123,7 @@ export function rankGraveyardForReverification(
  */
 export function buildLeaseKnowledgeContext(
   atlas: KnowledgeAtlas,
-  input: { taskId: string; targets: readonly string[]; pins: readonly string[]; subject?: string | null; siteOrigin: string },
+  input: { taskId: string; targets: readonly string[]; pins: readonly string[]; subject?: string | null; siteOrigin: string; reportedHold?: (ids: ReadonlySet<string>) => string | undefined },
   boundary: string,
 ): Record<string, unknown> {
   const pinRefs: PinRef[] = input.pins.map((p) => ({ pin: p, path: "" }));
@@ -2203,7 +2203,16 @@ export function buildLeaseKnowledgeContext(
 
   const totalHolds = sortedHoldIds.length;
   const priorHolds: Record<string, unknown>[] = [];
-  for (const gid of sortedHoldIds.slice(0, 5)) {
+  const visible = sortedHoldIds.slice(0, 5);
+  // A report may bring one active direct match into view, never introduce a new candidate.
+  if (visible.length === 5 && sortedHoldIds.length > 5 && input.reportedHold) {
+    const eligible = new Set(sortedHoldIds.slice(5).filter((id) => directHoldIds.has(id)));
+    if (eligible.size) {
+      const hint = input.reportedHold(eligible);
+      if (hint && eligible.has(hint)) visible[4] = hint;
+    }
+  }
+  for (const gid of visible) {
     const g = atlas.records.get(gid)!;
     priorHolds.push({
       id: g.id,

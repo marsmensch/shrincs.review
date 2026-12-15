@@ -316,6 +316,9 @@ const MIGRATIONS: string[] = [
   // which runs on every settlement and derivation. Without it the planner walks the UNIQUE autoindex for DISTINCT and
   // fetches every table row to test `violation`. Violations are rare, so the index stays small.
   `CREATE INDEX IF NOT EXISTS review_history_violation ON review_history(reviewer, author) WHERE violation = 1;`,
+  // v23: restrict prior-work lookups to reports from the holders of matching released leases.
+  `CREATE INDEX IF NOT EXISTS reports_prior_work ON reports(object, reporter, at DESC, id DESC)
+     WHERE kind = 'prior-work' AND state = 'open';`,
 ];
 
 export function openDb(path = ":memory:"): Db {

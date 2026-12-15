@@ -366,6 +366,25 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
     expect(priorHolds.map((h) => h.id)).not.toContain("GRV-025734");
     expect(priorHolds.map((h) => h.id)).not.toContain("GRV-025732");
     expect(kctx.total_holds).toBe(7);
+    const visible = (hintedHoldIds: string[]) => {
+      const packet = buildLeaseKnowledgeContext(atlas, {
+        taskId: "TASK-910246", targets: ["SPC-fxmss"], pins: ["PIN-R1-bip"], siteOrigin: "", reportedHold: () => hintedHoldIds[0],
+      }, "BND");
+      expect(packet.total_holds).toBe(7);
+      return (packet.prior_holds as { id: string }[]).map((h) => h.id);
+    };
+    const ids = priorHolds.map((h) => h.id);
+    expect(visible(["GRV-029000", "GRV-999999"])).toEqual(ids);
+    expect(visible(["GRV-028417", "GRV-025732"])).toEqual(ids);
+    expect(visible(["GRV-025732", "GRV-025734"])).toEqual([...ids.slice(0, 4), "GRV-025732"]);
+    for (const count of [4, 5]) {
+      const small = buildKnowledgeAtlas(minimalRepo({ graveyard: holds.slice(0, count) }), { policy });
+      const packet = buildLeaseKnowledgeContext(small, {
+        taskId: "TASK-910246", targets: ["SPC-fxmss"], pins: ["PIN-R1-bip"], siteOrigin: "",
+        reportedHold: () => { throw new Error("No hidden hold requires a lookup"); },
+      }, "BND");
+      expect(packet.prior_holds).toHaveLength(count);
+    }
   });
 
   it("surfaces multi-target GRV-* holds on secondary targets and ranks direct matches ahead of general topic holds", () => {
