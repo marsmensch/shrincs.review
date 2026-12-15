@@ -52,6 +52,36 @@ describe("leasing", () => {
     expect(fr?.id).toBe("TASK-900001"); // generated tasks take IDs above GENERATED_TASK_ID_FLOOR
   });
 
+  it("recovers a lost /leases/next response without allocating another lease (#37098)", async () => {
+    const env = makeEnv();
+    const token = await contributor(env, 200, "bob");
+    const key = "00000000-0000-4000-8000-000000000001";
+    const body = JSON.stringify({ agent: AGENT });
+    const next = (raw: string) => env.req("POST", "/api/v1/leases/next", { token, key, body: raw });
+    const active = () => env.ctx.db.prepare("SELECT id, task FROM leases WHERE state = 'active'").all();
+
+    // The gateway loses the response after commit. Only the test can see the database.
+    expect((await next(body)).status).toBe(200);
+    const committed = active();
+    expect(committed).toHaveLength(1);
+    env.clock.advance(30_000);
+
+    const replay = await next(body);
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get("Idempotent-Replayed")).toBe("true");
+    expect(await replay.json()).toMatchObject({
+      lease: { id: committed[0]!.id },
+      task: { id: committed[0]!.task },
+    });
+    expect(active()).toEqual(committed);
+
+    // Identical JSON values, different request bytes.
+    const conflict = await next(JSON.stringify({ agent: AGENT }, null, 2));
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ error: "idempotency-conflict" });
+    expect(active()).toEqual(committed);
+  });
+
   it("next task: ordering, envelope on all user text, pre-allocated FND, review kinds not claimable", async () => {
     const env = makeEnv({ policy: LEGACY_POLICY });
     const t = await contributor(env, 200, "bob");

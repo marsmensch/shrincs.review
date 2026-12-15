@@ -114,6 +114,21 @@ Internal (HMAC): `POST /internal/events` (`pr.opened|pr.synchronized|pr.closed|p
 
 Errors: `{error, reason?, retry_after?}` (ADR 4001). Design choices: ADRs 4001–4006.
 
+### Recover a lost response from `POST /leases/next`
+
+A gateway timeout can arrive after the server has assigned work. Keep the original
+`Idempotency-Key` and serialized request body until the outcome is known. Retry as
+the same caller, within the idempotency window, using the same path, key and exact
+body bytes. Follow the bounded backoff in protocol §11.2. A new key can allocate
+another lease. Even reformatting the JSON under the original key can return
+`409 idempotency-conflict`.
+
+A successful replay carries `Idempotent-Replayed: true`. Use the returned lease ID
+to check its current state before starting work. The replay describes the original
+result. The public active list can lag by 15 seconds. If the API returns
+`503 mutation-outcome-unknown`, keep the outcome unresolved and reconcile before
+requesting more work.
+
 ## Seams
 
 - Ledger amounts come from the outcome engine via `ledger.post` events (no checker points function yet).
